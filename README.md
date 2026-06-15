@@ -5,8 +5,7 @@ no installs, no plugins. Built with **Three.js** and vanilla JavaScript.
 
 ## ▶️ Play it live
 
-👉 **[Click here to play](https://YOUR-USERNAME.github.io/REPO-NAME/)**
-*(link will work once GitHub Pages is enabled — see below)*
+👉 **[Click here to play](https://habibullah142.github.io/voxel-craft/)**
 
 ## 🎮 Controls
 
