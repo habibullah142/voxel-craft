@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Voxel Game — Phase 1 (Core Engine)</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #87ceeb; font-family: monospace; }
+  #c { display: block; }
+
+  /* Beech mein crosshair (nishana) */
+  #crosshair {
+    position: fixed; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: white; font-size: 22px; text-shadow: 0 0 3px #000;
+    pointer-events: none; user-select: none;
+  }
+
+  /* FPS counter aur info upar */
+  #hud {
+    position: fixed; top: 8px; left: 8px;
+    color: #fff; font-size: 13px; line-height: 1.5;
+    text-shadow: 1px 1px 2px #000; pointer-events: none; user-select: none;
+  }
+
+  /* Neeche selected block */
+  #selbar {
+    position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+    color: #fff; font-size: 14px; text-shadow: 1px 1px 2px #000;
+    background: rgba(0,0,0,0.35); padding: 6px 12px; border-radius: 6px;
+    pointer-events: none; user-select: none;
+  }
+
+  /* Shuru wali screen (click to play) */
+  #overlay {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    background: rgba(0,0,0,0.65); color: #fff; cursor: pointer; z-index: 10;
+  }
+  #overlay h1 { font-size: 34px; letter-spacing: 2px; }
+  #overlay .controls { font-size: 14px; line-height: 1.9; text-align: center; opacity: 0.9; }
+  #overlay .play { margin-top: 6px; padding: 10px 22px; border: 2px solid #fff; border-radius: 8px; font-size: 16px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="crosshair">+</div>
+<div id="hud">FPS: --</div>
+<div id="selbar">Selected: Grass &nbsp;|&nbsp; keys 1-7 to change</div>
+
+<div id="overlay">
+  <h1>VOXEL GAME — PHASE 1</h1>
+  <div class="controls">
+    <b>W A S D</b> — chalna &nbsp;•&nbsp; <b>Mouse</b> — dekhna &nbsp;•&nbsp; <b>Space</b> — jump &nbsp;•&nbsp; <b>Shift</b> — sprint<br>
+    <b>Left click</b> — block todo &nbsp;•&nbsp; <b>Right click</b> — block lagao &nbsp;•&nbsp; <b>1-7</b> — block chuno<br>
+    <b>V</b> — view badlo (apna banda dekho / first-person) &nbsp;•&nbsp; <b>Esc</b> — mouse free karo
+  </div>
+  <div class="play">▶ CLICK TO PLAY</div>
+</div>
+
+<!-- Three.js ko CDN se modules ke zariye load karte hain -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+// Agar koi JavaScript error aaye to screen par dikhao (debug ke liye)
+window.addEventListener('error', e => {
+  let d = document.getElementById('err');
+  if (!d) {
+    d = document.createElement('div'); d.id = 'err';
+    d.style.cssText = 'position:fixed;bottom:0;left:0;right:0;background:#a00;color:#fff;' +
+      'font:13px monospace;padding:8px;z-index:99;white-space:pre-wrap;';
+    document.body.appendChild(d);
+  }
+  d.textContent = '⚠️ ERROR: ' + e.message + '\n(line ' + e.lineno + ')';
+});
+
+// ============================================================
+//   CONSTANTS / SETTINGS
+// ============================================================
+const CHUNK = 16;        // chunk ki chaurai (16x16)
+const HEIGHT = 48;       // duniya ki maximum unchai
+const SEA = 14;          // paani ka level
+const RENDER_DIST = 4;   // player ke gird kitne chunks load rahenge (4 -> 9x9)
+const REACH = 6;         // kitni door tak block tod/laga sakte ho
+
+// Block IDs
+const AIR=0, GRASS=1, DIRT=2, STONE=3, SAND=4, WOOD=5, LEAVES=6, WATER=7;
+const COAL=8, IRON=9, GOLD=10, DIAMOND=11, SNOW=12;
+const NAMES = {1:'Grass',2:'Dirt',3:'Stone',4:'Sand',5:'Wood',6:'Leaves',7:'Water'};
+
+// Biomes
+const PLAINS=0, FOREST=1, DESERT=2, MOUNTAIN=3;
+
+// Har block ka base rang (0..1)
+const BASE = {
+  [GRASS]:  [0.36, 0.60, 0.22],   // grass top
+  [DIRT]:   [0.55, 0.40, 0.25],
+  [STONE]:  [0.50, 0.50, 0.50],
+  [SAND]:   [0.85, 0.80, 0.55],
+  [WOOD]:   [0.45, 0.32, 0.18],
+  [LEAVES]: [0.25, 0.50, 0.18],
+};
+const GRASS_SIDE = [0.42, 0.46, 0.24];
+
+let selected = GRASS;  // abhi konsa block place hoga
+
+// ============================================================
+//   PERLIN NOISE (terrain ki height ke liye - "smooth random")
+// ============================================================
+const perm = new Uint8Array(512);
+(function () {
+  const p = [...Array(256).keys()];
+  let seed = 1337;
+  const rng = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 255; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [p[i], p[j]] = [p[j], p[i]]; }
+  for (let i = 0; i < 512; i++) perm[i] = p[i & 255];
+})();
+const fade = t => t * t * t * (t * (t * 6 - 15) + 10);
+const lerp = (a, b, t) => a + t * (b - a);
+function grad(h, x, y) { switch (h & 3) { case 0: return x + y; case 1: return -x + y; case 2: return x - y; default: return -x - y; } }
+function perlin2(x, y) {
+  const X = Math.floor(x) & 255, Y = Math.floor(y) & 255;
+  x -= Math.floor(x); y -= Math.floor(y);
+  const u = fade(x), v = fade(y);
+  const aa = perm[perm[X] + Y], ab = perm[perm[X] + Y + 1], ba = perm[perm[X + 1] + Y], bb = perm[perm[X + 1] + Y + 1];
+  return lerp(lerp(grad(aa, x, y), grad(ba, x - 1, y), u), lerp(grad(ab, x, y - 1), grad(bb, x - 1, y - 1), u), v);
+}
+// Deterministic hash (0..1) - ores aur ped scatter karne ke liye
+function hash3(x, y, z) {
+  let n = (x | 0) * 374761393 + (y | 0) * 668265263 + (z | 0) * 1442695040;
+  n = (n ^ (n >> 13)) * 1274126177;
+  n = n ^ (n >> 16);
+  return ((n >>> 0) % 100000) / 100000;
+}
+// 3D value noise (caves ke liye) - smooth random in 3D
+function vnoise3(x, y, z) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+  const u = fade(x - xi), v = fade(y - yi), w = fade(z - zi);
+  const h = (a, b, c) => hash3(a, b, c);
+  const x00 = lerp(h(xi,yi,zi),   h(xi+1,yi,zi),   u), x10 = lerp(h(xi,yi+1,zi),   h(xi+1,yi+1,zi),   u);
+  const x01 = lerp(h(xi,yi,zi+1), h(xi+1,yi,zi+1), u), x11 = lerp(h(xi,yi+1,zi+1), h(xi+1,yi+1,zi+1), u);
+  return lerp(lerp(x00, x10, v), lerp(x01, x11, v), w);
+}
+
+// Kis jagah konsa biome
+function biomeAt(wx, wz) {
+  const temp  = perlin2(wx * 0.006 + 10.5, wz * 0.006 + 10.5);
+  const humid = perlin2(wx * 0.006 - 30.5, wz * 0.006 - 30.5);
+  const mount = perlin2(wx * 0.004 + 99.5, wz * 0.004 + 99.5);
+  if (mount > 0.35) return MOUNTAIN;
+  if (temp > 0.22 && humid < 0.0) return DESERT;
+  if (humid > 0.15) return FOREST;
+  return PLAINS;
+}
+// Us jagah zameen ki unchai
+function heightAt(wx, wz, biome) {
+  let h = 16 + perlin2(wx * 0.02, wz * 0.02) * 4 + perlin2(wx * 0.06, wz * 0.06) * 2;
+  if (biome === MOUNTAIN) h += (perlin2(wx * 0.012 + 5, wz * 0.012 + 5) + 0.6) * 16;
+  if (biome === DESERT)   h = 15 + perlin2(wx * 0.02, wz * 0.02) * 2;
+  return Math.max(1, Math.min(HEIGHT - 6, Math.floor(h)));
+}
+function surfaceY(wx, wz) { return heightAt(wx, wz, biomeAt(wx, wz)); }
+
+// Surface aur neeche wale blocks (biome ke hisaab se)
+function surfaceBlock(biome, h, y) {
+  if (biome === DESERT) return SAND;
+  if (biome === MOUNTAIN) return (h > 34) ? SNOW : (h > 28 ? STONE : GRASS);
+  return (h - 1 < SEA + 1) ? SAND : GRASS;     // paani ke paas beach (ret)
+}
+function subSurface(biome) { return biome === DESERT ? SAND : (biome === MOUNTAIN ? STONE : DIRT); }
+
+// Pathar ke andar ore (depth ke hisaab se)
+function oreAt(wx, y, wz) {
+  const r = hash3(wx, y, wz);
+  if (y <= 12 && r < 0.006) return DIAMOND;
+  if (y <= 22 && r < 0.010) return GOLD;
+  if (y <= 34 && r < 0.020) return IRON;
+  if (r < 0.030) return COAL;
+  return STONE;
+}
+// Caves (3D noise se carve)
+function isCave(wx, y, wz) {
+  if (y < 3 || y > 38) return false;
+  return vnoise3(wx * 0.09, y * 0.12, wz * 0.09) > 0.78;
+}
+
+// ============================================================
+//   WORLD DATA (chunks ka collection)
+// ============================================================
+const chunks = new Map();                 // "cx,cz" -> { blocks, mesh, water }
+const key = (cx, cz) => cx + ',' + cz;
+
+// Chunk ke andar block lagane ka ek chhota helper (tree ke liye)
+function placeTree(set, get, lx, by, lz) {
+  const th = 4 + (hash3(lx, by, lz) > 0.5 ? 1 : 0);   // 4-5 unchai
+  for (let i = 0; i < th; i++) set(lx, by + i, lz, WOOD);
+  const top = by + th - 1;
+  for (let dx = -2; dx <= 2; dx++)
+  for (let dz = -2; dz <= 2; dz++)
+  for (let dy = -1; dy <= 1; dy++) {
+    if (Math.abs(dx) + Math.abs(dz) + Math.abs(dy) <= 3) {
+      const x = lx + dx, y = top + dy + 1, z = lz + dz;
+      if (get(x, y, z) === AIR) set(x, y, z, LEAVES);
+    }
+  }
+  set(lx, top + 2, lz, LEAVES);
+}
+
+function generateChunk(cx, cz) {
+  const blocks = new Uint8Array(CHUNK * CHUNK * HEIGHT);
+  const inb = (lx, ly, lz) => lx >= 0 && lx < CHUNK && lz >= 0 && lz < CHUNK && ly >= 0 && ly < HEIGHT;
+  const set = (lx, ly, lz, id) => { if (inb(lx, ly, lz)) blocks[ly * CHUNK * CHUNK + lz * CHUNK + lx] = id; };
+  const get = (lx, ly, lz) => inb(lx, ly, lz) ? blocks[ly * CHUNK * CHUNK + lz * CHUNK + lx] : AIR;
+  const cols = [];
+
+  // 1) terrain bharo
+  for (let lx = 0; lx < CHUNK; lx++)
+  for (let lz = 0; lz < CHUNK; lz++) {
+    const wx = cx * CHUNK + lx, wz = cz * CHUNK + lz;
+    const biome = biomeAt(wx, wz);
+    const h = heightAt(wx, wz, biome);
+    cols.push({ lx, lz, wx, wz, biome, h });
+    for (let y = 0; y < HEIGHT; y++) {
+      let id = AIR;
+      if (y < h) {
+        if (y >= h - 1) id = surfaceBlock(biome, h, y);
+        else if (y >= h - 4) id = subSurface(biome);
+        else id = oreAt(wx, y, wz);
+        if (id !== AIR && y < h - 1 && isCave(wx, y, wz)) id = AIR;   // cave carve
+      } else if (y < SEA) {
+        id = WATER;
+      }
+      set(lx, y, lz, id);
+    }
+  }
+
+  // 2) ped lagao (sirf plains/forest, chunk ke andar rehne wale)
+  for (const c of cols) {
+    if ((c.biome === PLAINS || c.biome === FOREST) && c.h - 1 >= SEA) {
+      const r = hash3(c.wx, 7, c.wz);
+      const chance = c.biome === FOREST ? 0.08 : 0.02;
+      if (r < chance && c.lx >= 2 && c.lx <= CHUNK - 3 && c.lz >= 2 && c.lz <= CHUNK - 3) {
+        if (get(c.lx, c.h - 1, c.lz) === GRASS) placeTree(set, get, c.lx, c.h, c.lz);
+      }
+    }
+  }
+
+  chunks.set(key(cx, cz), { blocks, mesh: null, water: null });
+}
+
+function getBlock(wx, wy, wz) {
+  if (wy < 0 || wy >= HEIGHT) return AIR;
+  const cx = Math.floor(wx / CHUNK), cz = Math.floor(wz / CHUNK);
+  const ch = chunks.get(key(cx, cz));
+  if (!ch) return AIR;
+  const lx = wx - cx * CHUNK, lz = wz - cz * CHUNK;
+  return ch.blocks[wy * CHUNK * CHUNK + lz * CHUNK + lx];
+}
+function setBlock(wx, wy, wz, id) {
+  if (wy < 0 || wy >= HEIGHT) return;
+  const cx = Math.floor(wx / CHUNK), cz = Math.floor(wz / CHUNK);
+  const ch = chunks.get(key(cx, cz));
+  if (!ch) return;
+  const lx = wx - cx * CHUNK, lz = wz - cz * CHUNK;
+  ch.blocks[wy * CHUNK * CHUNK + lz * CHUNK + lx] = id;
+  // is chunk + agar border par hai to parosi chunk ko bhi dobara mesh karo
+  remesh(cx, cz);
+  if (lx === 0) remesh(cx - 1, cz);
+  if (lx === CHUNK - 1) remesh(cx + 1, cz);
+  if (lz === 0) remesh(cx, cz - 1);
+  if (lz === CHUNK - 1) remesh(cx, cz + 1);
+}
+
+const isSolid = id => id !== AIR && id !== WATER;   // collision ke liye
+const isOpaque = id => isSolid(id);                  // meshing ke liye
+
+// ============================================================
+//   CHUNK MESHING  (face culling = asli performance secret)
+//   Sirf wo face banao jo HAWA (ya paani) ke saath lage ho.
+//   Do solid blocks ke beech wala face KABHI nahi banta.
+// ============================================================
+const FACES = [
+  { dir: [-1, 0, 0], shade: 0.72, corners: [[0,1,0],[0,0,0],[0,1,1],[0,0,1]], uv: [[0,1],[0,0],[1,1],[1,0]] }, // left  -x
+  { dir: [ 1, 0, 0], shade: 0.72, corners: [[1,1,1],[1,0,1],[1,1,0],[1,0,0]], uv: [[0,1],[0,0],[1,1],[1,0]] }, // right +x
+  { dir: [0,-1, 0], shade: 0.55, corners: [[1,0,1],[0,0,1],[1,0,0],[0,0,0]], uv: [[1,0],[0,0],[1,1],[0,1]] },  // bottom -y
+  { dir: [0, 1, 0], shade: 1.00, corners: [[0,1,1],[1,1,1],[0,1,0],[1,1,0]], uv: [[1,1],[0,1],[1,0],[0,0]] },  // top +y
+  { dir: [0, 0,-1], shade: 0.86, corners: [[1,0,0],[0,0,0],[1,1,0],[0,1,0]], uv: [[0,0],[1,0],[0,1],[1,1]] },  // back -z
+  { dir: [0, 0, 1], shade: 0.86, corners: [[0,0,1],[1,0,1],[0,1,1],[1,1,1]], uv: [[0,0],[1,0],[0,1],[1,1]] },  // front +z
+];
+
+// Atlas mein 9 textures hain (ek row). Block+face se sahi tile (column) chuno.
+const NTILES = 14;
+function faceTile(id, fi) {
+  if (id === GRASS) return (fi === 3) ? 0 : (fi === 2 ? 2 : 1);   // top=grass, neeche=dirt, side=grass_side
+  if (id === WOOD)  return (fi === 3 || fi === 2) ? 6 : 5;        // upar/neeche=rings, side=bark
+  switch (id) {
+    case DIRT: return 2; case STONE: return 3; case SAND: return 4; case LEAVES: return 7;
+    case COAL: return 9; case IRON: return 10; case GOLD: return 11; case DIAMOND: return 12; case SNOW: return 13;
+  }
+  return 3;
+}
+
+function buildChunkMesh(cx, cz) {
+  const ch = chunks.get(key(cx, cz));
+  if (!ch) return;
+  const pos = [], col = [], nor = [], uv = [], ind = [];  // solid blocks
+  const wpos = [], wnor = [], wind = [];             // paani (alag mesh)
+  let v = 0, wv = 0;
+
+  for (let lx = 0; lx < CHUNK; lx++)
+  for (let ly = 0; ly < HEIGHT; ly++)
+  for (let lz = 0; lz < CHUNK; lz++) {
+    const wx = cx * CHUNK + lx, wy = ly, wz = cz * CHUNK + lz;
+    const id = getBlock(wx, wy, wz);
+    if (id === AIR) continue;
+
+    if (id === WATER) {
+      // paani: sirf upar wala face banao jahan hawa ho
+      const n = getBlock(wx, wy + 1, wz);
+      if (n === AIR) {
+        const f = FACES[3];
+        for (const c of f.corners) { wpos.push(wx + c[0], wy + 0.9, wz + c[2]); wnor.push(...f.dir); }
+        wind.push(wv, wv + 1, wv + 2, wv + 2, wv + 1, wv + 3); wv += 4;
+      }
+      continue;
+    }
+
+    // solid block ke 6 faces check karo
+    for (let fi = 0; fi < 6; fi++) {
+      const f = FACES[fi];
+      const d = f.dir;
+      const n = getBlock(wx + d[0], wy + d[1], wz + d[2]);
+      if (isOpaque(n)) continue;                       // <-- FACE CULLING
+      const s = f.shade;                                // face shading (grayscale)
+      const tile = faceTile(id, fi);                    // atlas mein konsa texture
+      for (let k = 0; k < 4; k++) {
+        const c = f.corners[k], t = f.uv[k];
+        pos.push(wx + c[0], wy + c[1], wz + c[2]);
+        nor.push(...d);
+        col.push(s, s, s);                              // shading texture par multiply hoti hai
+        uv.push((tile + t[0]) / NTILES, t[1]);          // atlas mein sahi tile pick karo
+      }
+      ind.push(v, v + 1, v + 2, v + 2, v + 1, v + 3); v += 4;
+    }
+  }
+
+  // purana mesh hatao
+  if (ch.mesh) { scene.remove(ch.mesh); ch.mesh.geometry.dispose(); }
+  if (ch.water) { scene.remove(ch.water); ch.water.geometry.dispose(); }
+
+  // solid mesh
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(ind);
+  ch.mesh = new THREE.Mesh(g, solidMat);
+  scene.add(ch.mesh);
+
+  // water mesh
+  if (wpos.length) {
+    const wg = new THREE.BufferGeometry();
+    wg.setAttribute('position', new THREE.Float32BufferAttribute(wpos, 3));
+    wg.setAttribute('normal', new THREE.Float32BufferAttribute(wnor, 3));
+    wg.setIndex(wind);
+    ch.water = new THREE.Mesh(wg, waterMat);
+    scene.add(ch.water);
+  }
+}
+
+// re-mesh sirf zaroorat par
+function remesh(cx, cz) { if (chunks.has(key(cx, cz))) buildChunkMesh(cx, cz); }
+
+// ============================================================
+//   THREE.JS SETUP
+// ============================================================
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 45, RENDER_DIST * CHUNK);   // door dhundla (kinare chhupe rahein)
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 1000);
+
+// Atlas texture load karo - NearestFilter se pixel crisp rahenge (smooth nahi)
+const atlasTex = new THREE.TextureLoader().load('atlas.png');
+atlasTex.magFilter = THREE.NearestFilter;
+atlasTex.minFilter = THREE.NearestFilter;
+atlasTex.generateMipmaps = false;
+atlasTex.colorSpace = THREE.SRGBColorSpace;
+
+// solid blocks: texture (map) + vertex-color (face shading ke liye, grayscale)
+const solidMat = new THREE.MeshBasicMaterial({ map: atlasTex, vertexColors: true });
+const waterMat = new THREE.MeshBasicMaterial({ color: 0x3366cc, transparent: true, opacity: 0.6 });
+
+// Block highlight (jis block ko dekh rahe ho uska wireframe)
+const highlight = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.BoxGeometry(1.001, 1.001, 1.001)),
+  new THREE.LineBasicMaterial({ color: 0x000000 })
+);
+highlight.visible = false;
+scene.add(highlight);
+
+// ============================================================
+//   PLAYER MODEL (banda jo third-person mein dikhega)
+//   Simple blocky character — Minecraft Steve jaisa
+// ============================================================
+function box(w, h, d, color) {
+  return new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial({ color }));
+}
+const SKIN = 0xd9a066, SHIRT = 0x2aa1c0, PANTS = 0x2a3b8f;
+const avatar = new THREE.Group();
+const head  = box(0.5, 0.5, 0.5, SKIN);  head.position.y  = 1.55;
+const torso = box(0.5, 0.6, 0.28, SHIRT); torso.position.y = 1.0;
+const armL  = box(0.18,0.6, 0.22, SHIRT); armL.position.set( 0.34, 1.0, 0);
+const armR  = box(0.18,0.6, 0.22, SHIRT); armR.position.set(-0.34, 1.0, 0);
+const legL  = box(0.2, 0.6, 0.24, PANTS); legL.position.set( 0.13, 0.4, 0);
+const legR  = box(0.2, 0.6, 0.24, PANTS); legR.position.set(-0.13, 0.4, 0);
+avatar.add(head, torso, armL, armR, legL, legR);
+avatar.visible = false;     // shuru mein first-person (banda nahi dikhta)
+scene.add(avatar);
+let thirdPerson = false;     // V se toggle hota hai
+
+// ============================================================
+//   CONTROLS (pointer lock mouse-look)
+// ============================================================
+const controls = new PointerLockControls(camera, document.body);
+const overlay = document.getElementById('overlay');
+overlay.addEventListener('click', () => controls.lock());
+controls.addEventListener('lock', () => overlay.classList.add('hidden'));
+controls.addEventListener('unlock', () => overlay.classList.remove('hidden'));
+
+const keys = {};
+function showSelected() {
+  document.getElementById('selbar').innerHTML =
+    `Selected: ${NAMES[selected]} &nbsp;|&nbsp; 1-7 / scroll &nbsp;|&nbsp; V = view`;
+}
+addEventListener('keydown', e => {
+  // space/arrows ko page scroll karne se roko
+  if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)) e.preventDefault();
+  keys[e.code] = true;
+  if (e.code >= 'Digit1' && e.code <= 'Digit7') { selected = parseInt(e.code.slice(5)); showSelected(); }
+  if (e.code === 'KeyV') thirdPerson = !thirdPerson;   // first <-> third person
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('contextmenu', e => e.preventDefault());
+
+// Mouse wheel se block change (Minecraft hotbar jaisा), page scroll nahi
+addEventListener('wheel', e => {
+  if (!controls.isLocked) return;
+  e.preventDefault();
+  selected += (e.deltaY > 0) ? 1 : -1;
+  if (selected > 7) selected = 1;
+  if (selected < 1) selected = 7;
+  showSelected();
+}, { passive: false });
+
+// ============================================================
+//   PLAYER (position + physics)
+// ============================================================
+const player = {
+  pos: new THREE.Vector3(CHUNK / 2, surfaceY(8, 8) + 3, CHUNK / 2),
+  vel: new THREE.Vector3(),
+  onGround: false,
+};
+const HW = 0.3, BODY_DOWN = 1.6, BODY_UP = 0.2;  // player box (eye position se)
+
+function collides() {
+  const p = player.pos;
+  const minX = Math.floor(p.x - HW), maxX = Math.floor(p.x + HW);
+  const minY = Math.floor(p.y - BODY_DOWN), maxY = Math.floor(p.y + BODY_UP);
+  const minZ = Math.floor(p.z - HW), maxZ = Math.floor(p.z + HW);
+  for (let x = minX; x <= maxX; x++)
+  for (let y = minY; y <= maxY; y++)
+  for (let z = minZ; z <= maxZ; z++)
+    if (isSolid(getBlock(x, y, z))) return true;
+  return false;
+}
+
+function physics(dt) {
+  const SPEED = keys['ShiftLeft'] || keys['ShiftRight'] ? 8 : 5;
+  const GRAV = 24, JUMP = 8.5;
+
+  // forward/right direction camera ke yaw se (sirf horizontal)
+  const fwd = new THREE.Vector3();
+  camera.getWorldDirection(fwd); fwd.y = 0; fwd.normalize();
+  const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+
+  const wish = new THREE.Vector3();
+  if (keys['KeyW']) wish.add(fwd);
+  if (keys['KeyS']) wish.sub(fwd);
+  if (keys['KeyD']) wish.add(right);
+  if (keys['KeyA']) wish.sub(right);
+  if (wish.lengthSq() > 0) wish.normalize().multiplyScalar(SPEED);
+
+  player.vel.x = wish.x;
+  player.vel.z = wish.z;
+  player.vel.y -= GRAV * dt;
+  if ((keys['Space']) && player.onGround) { player.vel.y = JUMP; player.onGround = false; }
+
+  // per-axis move + collision (revert on hit)
+  const p = player.pos;
+  p.x += player.vel.x * dt; if (collides()) { p.x -= player.vel.x * dt; player.vel.x = 0; }
+  p.z += player.vel.z * dt; if (collides()) { p.z -= player.vel.z * dt; player.vel.z = 0; }
+  p.y += player.vel.y * dt;
+  if (collides()) {
+    p.y -= player.vel.y * dt;
+    if (player.vel.y < 0) player.onGround = true;
+    player.vel.y = 0;
+  } else {
+    player.onGround = false;
+  }
+  if (p.y < -20) placePlayerOnGround(8, 8);   // gir gaye to wapas zameen par
+
+  updateView();
+}
+
+// Camera + banda ki jagah set karo (mode ke hisaab se)
+function updateView() {
+  const p = player.pos;
+  const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd);
+  if (thirdPerson) {
+    avatar.visible = true;
+    avatar.position.set(p.x, p.y - BODY_DOWN, p.z);     // pairon par rakho
+    avatar.rotation.y = Math.atan2(fwd.x, fwd.z);        // look direction ki taraf munh
+    camera.position.set(p.x - fwd.x * 4, p.y + 0.5 - fwd.y * 4, p.z - fwd.z * 4); // peeche
+  } else {
+    avatar.visible = false;
+    camera.position.copy(p);                             // aankhon par
+  }
+}
+
+// ============================================================
+//   RAYCAST (voxel DDA) — kis block ko dekh rahe ho
+// ============================================================
+function intbound(s, ds) {
+  if (ds < 0) return intbound(-s, -ds);
+  s = ((s % 1) + 1) % 1;
+  return (1 - s) / ds;
+}
+function raycast() {
+  const o = player.pos;   // hamesha aankhon se ray (third-person mein bhi)
+  const dir = new THREE.Vector3(); camera.getWorldDirection(dir);
+  let x = Math.floor(o.x), y = Math.floor(o.y), z = Math.floor(o.z);
+  const sx = Math.sign(dir.x), sy = Math.sign(dir.y), sz = Math.sign(dir.z);
+  let tx = intbound(o.x, dir.x), ty = intbound(o.y, dir.y), tz = intbound(o.z, dir.z);
+  const dtx = sx / dir.x, dty = sy / dir.y, dtz = sz / dir.z;
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < 200; i++) {
+    if (isSolid(getBlock(x, y, z))) return { x, y, z, nx, ny, nz };
+    if (tx < ty && tx < tz) { if (tx > REACH) break; x += sx; tx += dtx; nx = -sx; ny = 0; nz = 0; }
+    else if (ty < tz)       { if (ty > REACH) break; y += sy; ty += dty; nx = 0; ny = -sy; nz = 0; }
+    else                    { if (tz > REACH) break; z += sz; tz += dtz; nx = 0; ny = 0; nz = -sz; }
+  }
+  return null;
+}
+
+// break / place
+addEventListener('mousedown', e => {
+  if (!controls.isLocked) return;
+  const hit = raycast();
+  if (!hit) return;
+  if (e.button === 0) {                  // left = todo
+    setBlock(hit.x, hit.y, hit.z, AIR);
+  } else if (e.button === 2) {           // right = lagao
+    const tx = hit.x + hit.nx, ty = hit.y + hit.ny, tz = hit.z + hit.nz;
+    // player ke andar block na lage
+    const p = player.pos;
+    const inside = tx === Math.floor(p.x) && tz === Math.floor(p.z) &&
+                   ty >= Math.floor(p.y - BODY_DOWN) && ty <= Math.floor(p.y + BODY_UP);
+    if (!inside) setBlock(tx, ty, tz, selected);
+  }
+});
+
+// ============================================================
+//   INFINITE WORLD — chunks dynamically load/unload karo
+// ============================================================
+function loadChunk(cx, cz) {
+  if (chunks.has(key(cx, cz))) return false;
+  generateChunk(cx, cz);
+  buildChunkMesh(cx, cz);
+  // parosi chunks ko dobara mesh karo taake border ke faces sahi cull hon (seams na dikhein)
+  remesh(cx - 1, cz); remesh(cx + 1, cz); remesh(cx, cz - 1); remesh(cx, cz + 1);
+  return true;
+}
+
+function updateChunks(maxLoads) {
+  const pcx = Math.floor(player.pos.x / CHUNK), pcz = Math.floor(player.pos.z / CHUNK);
+
+  // door wale chunks unload karo (memory bachao)
+  for (const k of [...chunks.keys()]) {
+    const i = k.indexOf(',');
+    const cx = +k.slice(0, i), cz = +k.slice(i + 1);
+    if (Math.abs(cx - pcx) > RENDER_DIST + 1 || Math.abs(cz - pcz) > RENDER_DIST + 1) {
+      const ch = chunks.get(k);
+      if (ch.mesh) { scene.remove(ch.mesh); ch.mesh.geometry.dispose(); }
+      if (ch.water) { scene.remove(ch.water); ch.water.geometry.dispose(); }
+      chunks.delete(k);
+    }
+  }
+
+  // paas wale chunks load karo (nazdeek pehle, har frame thode taake stutter na ho)
+  let loaded = 0;
+  for (let r = 0; r <= RENDER_DIST; r++) {
+    for (let cx = pcx - r; cx <= pcx + r; cx++)
+    for (let cz = pcz - r; cz <= pcz + r; cz++) {
+      if (Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz)) !== r) continue;  // sirf ring
+      if (loadChunk(cx, cz) && ++loaded >= maxLoads) return;
+    }
+  }
+}
+
+updateChunks(Infinity);   // shuru mein player ke gird poora area load karo
+
+// Player ko spawn column ke sabse upar wale solid block ke UPAR rakho
+// (taake kabhi ped/terrain ke andar phase na - warna stuck ho jata hai)
+function placePlayerOnGround(sx, sz) {
+  for (let y = HEIGHT - 1; y >= 0; y--) {
+    if (isSolid(getBlock(sx, y, sz))) {
+      player.pos.set(sx + 0.5, y + 1 + BODY_DOWN, sz + 0.5);  // block ke top par khada
+      player.vel.set(0, 0, 0);
+      return;
+    }
+  }
+  player.pos.set(sx + 0.5, SEA + BODY_DOWN + 2, sz + 0.5);     // fallback
+}
+placePlayerOnGround(8, 8);
+
+// ============================================================
+//   GAME LOOP
+// ============================================================
+const hud = document.getElementById('hud');
+let last = performance.now(), fpsTime = 0, frames = 0, fps = 0;
+
+function loop() {
+  requestAnimationFrame(loop);
+  const now = performance.now();
+  let dt = (now - last) / 1000; last = now;
+  if (dt > 0.05) dt = 0.05;              // lag spike protection
+
+  if (controls.isLocked) { physics(dt); updateChunks(2); }   // chalte hue naye chunks aate jayein
+
+  // highlight update
+  const hit = raycast();
+  if (hit) { highlight.visible = true; highlight.position.set(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5); }
+  else highlight.visible = false;
+
+  renderer.render(scene, camera);
+
+  // fps
+  frames++; fpsTime += dt;
+  if (fpsTime >= 0.5) { fps = Math.round(frames / fpsTime); frames = 0; fpsTime = 0;
+    hud.innerHTML = `FPS: ${fps}<br>XYZ: ${player.pos.x.toFixed(0)}, ${player.pos.y.toFixed(0)}, ${player.pos.z.toFixed(0)}`;
+  }
+}
+loop();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>

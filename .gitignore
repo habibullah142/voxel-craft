@@ -1,0 +1,7 @@
+# server logs & temp
+server.log
+*.log
+
+# python
+__pycache__/
+*.pyc
