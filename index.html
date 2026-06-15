@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Voxel Game — Phase 1 (Core Engine)</title>
+<title>Voxel Craft — a browser Minecraft-style game</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #87ceeb; font-family: monospace; }
@@ -49,14 +49,14 @@
 
 <div id="crosshair">+</div>
 <div id="hud">FPS: --</div>
-<div id="selbar">Selected: Grass &nbsp;|&nbsp; keys 1-7 to change</div>
+<div id="selbar">Selected: Grass &nbsp;|&nbsp; keys 1-7 / scroll &nbsp;|&nbsp; V = view</div>
 
 <div id="overlay">
-  <h1>VOXEL GAME — PHASE 1</h1>
+  <h1>VOXEL CRAFT</h1>
   <div class="controls">
-    <b>W A S D</b> — chalna &nbsp;•&nbsp; <b>Mouse</b> — dekhna &nbsp;•&nbsp; <b>Space</b> — jump &nbsp;•&nbsp; <b>Shift</b> — sprint<br>
-    <b>Left click</b> — block todo &nbsp;•&nbsp; <b>Right click</b> — block lagao &nbsp;•&nbsp; <b>1-7</b> — block chuno<br>
-    <b>V</b> — view badlo (apna banda dekho / first-person) &nbsp;•&nbsp; <b>Esc</b> — mouse free karo
+    <b>W A S D</b> — Move &nbsp;•&nbsp; <b>Mouse</b> — Look &nbsp;•&nbsp; <b>Space</b> — Jump &nbsp;•&nbsp; <b>Shift</b> — Sprint<br>
+    <b>Left click</b> — Break block &nbsp;•&nbsp; <b>Right click</b> — Place block &nbsp;•&nbsp; <b>1-7 / Scroll</b> — Select block<br>
+    <b>V</b> — Toggle first / third person &nbsp;•&nbsp; <b>Esc</b> — Release mouse
   </div>
   <div class="play">▶ CLICK TO PLAY</div>
 </div>
@@ -439,6 +439,21 @@ scene.add(avatar);
 let thirdPerson = false;     // V se toggle hota hai
 
 // ============================================================
+//   HAATH MEIN TOOL (pickaxe) — first-person mein dikhega
+// ============================================================
+scene.add(camera);          // taake camera ke saath jude objects render hon
+const held = new THREE.Group();
+const handle = box(0.07, 0.5, 0.07, 0x6b4a2b);   // lakdi ka handle
+handle.position.set(0, 0, 0);
+const pickHead = box(0.34, 0.1, 0.12, 0xb0b0b0);  // loha (pickaxe ka sira)
+pickHead.position.set(0, 0.26, 0);
+held.add(handle, pickHead);
+held.position.set(0.42, -0.42, -0.8);   // neeche-daayein, camera ke saamne
+held.rotation.set(0.3, -0.4, 0.4);
+camera.add(held);
+let swing = 0;              // swing animation (0 = ruka hua, 1 = abhi swing shuru)
+
+// ============================================================
 //   CONTROLS (pointer lock mouse-look)
 // ============================================================
 const controls = new PointerLockControls(camera, document.body);
@@ -538,11 +553,13 @@ function updateView() {
   const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd);
   if (thirdPerson) {
     avatar.visible = true;
+    held.visible = false;                                // third-person mein tool nahi
     avatar.position.set(p.x, p.y - BODY_DOWN, p.z);     // pairon par rakho
     avatar.rotation.y = Math.atan2(fwd.x, fwd.z);        // look direction ki taraf munh
     camera.position.set(p.x - fwd.x * 4, p.y + 0.5 - fwd.y * 4, p.z - fwd.z * 4); // peeche
   } else {
     avatar.visible = false;
+    held.visible = true;                                 // first-person mein tool dikhao
     camera.position.copy(p);                             // aankhon par
   }
 }
@@ -575,6 +592,7 @@ function raycast() {
 // break / place
 addEventListener('mousedown', e => {
   if (!controls.isLocked) return;
+  swing = 1;                 // har click par tool swing kare
   const hit = raycast();
   if (!hit) return;
   if (e.button === 0) {                  // left = todo
@@ -661,6 +679,14 @@ function loop() {
   const hit = raycast();
   if (hit) { highlight.visible = true; highlight.position.set(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5); }
   else highlight.visible = false;
+
+  // tool swing animation (click par neeche-upar ho)
+  if (swing > 0) {
+    swing = Math.max(0, swing - dt * 6);          // ~0.16s mein khatam
+    const s = Math.sin((1 - swing) * Math.PI);    // 0 -> 1 -> 0
+    held.rotation.x = 0.3 - s * 1.1;
+    held.position.y = -0.42 - s * 0.08;
+  }
 
   renderer.render(scene, camera);
 
